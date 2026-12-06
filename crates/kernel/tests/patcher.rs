@@ -46,6 +46,19 @@ impl Rig {
         cpu.r[0]
     }
 
+    fn try_call(&mut self, nid: u32, regs: [u32; 4], stack: &[u32]) -> Result<(), kernel::Error> {
+        let mut cpu = Cpu::new(0);
+        cpu.r[..4].copy_from_slice(&regs);
+        cpu.r[13] = SP;
+        for (i, w) in stack.iter().enumerate() {
+            self.memory.write_u32(SP + 4 * i as u32, *w).unwrap();
+        }
+        cpu.r[14] = 0x8100_0101;
+        self.kernel
+            .call(nid, &mut cpu, &mut self.memory)
+            .map(|_| ())
+    }
+
     fn patcher(&mut self) -> u32 {
         assert_eq!(
             self.call(SCE_GXM_SHADER_PATCHER_CREATE, [PARAMS, OUT, 0, 0], &[]),
@@ -408,4 +421,22 @@ fn a_region_that_cannot_be_mapped_fails_before_the_output_is_written() {
         "the output is untouched"
     );
     assert_eq!(r.kernel.patchers().live_objects(), 0);
+}
+
+#[test]
+fn an_attribute_array_that_wraps_the_address_space_is_refused_without_panicking() {
+    let mut r = Rig::new();
+    let patcher = r.patcher();
+    let id = r.register(patcher);
+    // The first record is readable at the top of the mapped space; the second would wrap to a low address.
+    r.memory.map(0xffff_f000, 0x1000).unwrap();
+    let result = r.try_call(
+        SCE_GXM_SHADER_PATCHER_CREATE_VERTEX_PROGRAM,
+        [patcher, id, 0xffff_fff8, 2],
+        &[ATTRS, 1, OUT],
+    );
+    assert!(
+        result.is_err(),
+        "a guest address that wraps is an error, not a wrapped read"
+    );
 }

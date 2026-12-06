@@ -42,12 +42,37 @@ enum Kind {
     Fragment,
 }
 
+/// One `SceGxmVertexAttribute` of a vertex program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VertexAttribute {
+    pub stream_index: u16,
+    pub offset: u16,
+    pub format: u8,
+    pub component_count: u8,
+    pub reg_index: u16,
+}
+
+/// One `SceGxmVertexStream` of a vertex program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VertexStream {
+    pub stride: u16,
+    pub index_source: u16,
+}
+
+/// How a vertex program reads its vertex streams.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VertexLayout {
+    pub attributes: Vec<VertexAttribute>,
+    pub streams: Vec<VertexStream>,
+}
+
 #[derive(Debug)]
 struct Built {
     patcher: u32,
     id: u32,
     kind: Kind,
     refs: u32,
+    layout: VertexLayout,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +92,12 @@ impl Patchers {
         let b = self.built.get(&built)?;
         let (_, header) = self.registered.get(&b.id)?;
         Some((*header, b.kind == Kind::Vertex))
+    }
+
+    /// The vertex layout a built vertex program was created with.
+    pub fn vertex_layout(&self, built: u32) -> Option<&VertexLayout> {
+        let b = self.built.get(&built)?;
+        (b.kind == Kind::Vertex).then_some(&b.layout)
     }
 
     /// Patchers, registered programs and built programs alive.
@@ -242,17 +273,35 @@ impl Kernel {
                 }
                 // The description the program is built from must be readable.
                 // An empty array may come with a null pointer (a clear program has no attributes).
-                if a3 > 0 {
-                    memory
-                        .read(a2, (a3 * ATTRIBUTE_SIZE) as usize)
+                let mut layout = VertexLayout::default();
+                for i in 0..a3 {
+                    let at = a2
+                        .checked_add(i * ATTRIBUTE_SIZE)
+                        .ok_or(Error::BadArgument { nid })?;
+                    let b = memory
+                        .read(at, ATTRIBUTE_SIZE as usize)
                         .map_err(Error::Memory)?;
+                    layout.attributes.push(VertexAttribute {
+                        stream_index: u16::from_le_bytes([b[0], b[1]]),
+                        offset: u16::from_le_bytes([b[2], b[3]]),
+                        format: b[4],
+                        component_count: b[5],
+                        reg_index: u16::from_le_bytes([b[6], b[7]]),
+                    });
                 }
-                if stream_count > 0 {
-                    memory
-                        .read(streams, (stream_count * STREAM_SIZE) as usize)
+                for i in 0..stream_count {
+                    let at = streams
+                        .checked_add(i * STREAM_SIZE)
+                        .ok_or(Error::BadArgument { nid })?;
+                    let b = memory
+                        .read(at, STREAM_SIZE as usize)
                         .map_err(Error::Memory)?;
+                    layout.streams.push(VertexStream {
+                        stride: u16::from_le_bytes([b[0], b[1]]),
+                        index_source: u16::from_le_bytes([b[2], b[3]]),
+                    });
                 }
-                self.patcher_build(memory, a0, a1, Kind::Vertex, out)
+                self.patcher_build(memory, a0, a1, Kind::Vertex, layout, out)
             }
             // `sceGxmShaderPatcherCreateFragmentProgram(patcher, id, outputFormat, multisampleMode, blendInfo,
             // vertexProgram, SceGxmFragmentProgram **out)`.
@@ -268,7 +317,7 @@ impl Kernel {
                         .read(blend, BLEND_INFO_SIZE as usize)
                         .map_err(Error::Memory)?;
                 }
-                self.patcher_build(memory, a0, a1, Kind::Fragment, out)
+                self.patcher_build(memory, a0, a1, Kind::Fragment, VertexLayout::default(), out)
             }
             SCE_GXM_SHADER_PATCHER_RELEASE_VERTEX_PROGRAM
             | SCE_GXM_SHADER_PATCHER_RELEASE_FRAGMENT_PROGRAM => {
@@ -300,6 +349,7 @@ impl Kernel {
         patcher: u32,
         id: u32,
         kind: Kind,
+        layout: VertexLayout,
         out: u32,
     ) -> Result<Option<Res>, Error> {
         let Some(handle) = self.patcher_next_handle() else {
@@ -313,6 +363,7 @@ impl Kernel {
                 id,
                 kind,
                 refs: 1,
+                layout,
             },
         );
         Ok(Some(Res::Ret(0)))

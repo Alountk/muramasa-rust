@@ -142,6 +142,12 @@ fn gxm_report(system: &System) {
                 st.streams[0],
                 st.fragment_textures[0]
             );
+            println!(
+                "  layout {:?} indices {:?} stream bytes {:?}",
+                d.vertex_layout,
+                &d.indices[..d.indices.len().min(8)],
+                d.stream_data.iter().map(Vec::len).collect::<Vec<_>>()
+            );
             let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
             println!(
                 "  vertex uniforms ({}): {}\n  fragment uniforms ({}): {}",
